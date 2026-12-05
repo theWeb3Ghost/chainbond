@@ -1,0 +1,141 @@
+// ChainBond data model.
+// NOTE: portable between PostgreSQL (production) and SQLite (local dev) -
+// no enums / Json columns; string unions are enforced in app code (src/lib/plan.ts).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  emailVerified DateTime?
+  name          String?
+  image         String?
+  hashedPassword String?
+  role          String    @default("USER") // USER | ADMIN
+  plan          String    @default("FREE") // FREE | PLUS | PRO | ENTERPRISE
+  partnerCode   String?   @unique
+  walletAddress String?   @unique
+  walletVerifiedAt DateTime?
+  banned        Boolean   @default(false)
+  banReason     String?
+  stripeCustomerId String? @unique
+  planRenewsAt  DateTime?
+  totpSecret    String?   // reserved for 2FA rollout
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  accounts   Account[]
+  sessions   Session[]
+  couplesA   Couple[]  @relation("CouplePartnerA")
+  couplesB   Couple[]  @relation("CouplePartnerB")
+  auditLogs  AuditLog[]
+  events     ActivityEvent[]
+
+  @@index([plan])
+  @@index([createdAt])
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+  createdAt         DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  token     String   @unique
+  expires   DateTime
+  ip        String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// Two people bound together, optionally with an on-chain joint wallet.
+model Couple {
+  id        String  @id @default(cuid())
+  code      String  @unique // public join code, e.g. CB-7QK2XM
+  status    String  @default("ACTIVE") // ACTIVE | DISSOLVED
+  partnerAId String
+  partnerBId String
+  splitRatio Int    @default(50) // % of funds to partner A on dissolution
+  jointWalletAddress String?
+  chainId   Int?
+  txHash    String?
+  deployedAt DateTime?
+  dissolvedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  partnerA User @relation("CouplePartnerA", fields: [partnerAId], references: [id], onDelete: Cascade)
+  partnerB User @relation("CouplePartnerB", fields: [partnerBId], references: [id], onDelete: Cascade)
+
+  @@index([partnerAId])
+  @@index([partnerBId])
+  @@index([status])
+}
+
+// Immutable audit trail: every sensitive action lands here.
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  action    String   // e.g. AUTH_LOGIN, WALLET_VERIFY, COUPLE_PAIR, ADMIN_BAN
+  detail    String?  // JSON string (portable across db providers)
+  ip        String?
+  userAgent String?
+  severity  String   @default("info") // info | warn | critical
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([action])
+  @@index([createdAt])
+  @@index([severity])
+}
+
+// Product-level activity feed shown on the couple dashboard.
+model ActivityEvent {
+  id       String   @id @default(cuid())
+  userId   String
+  type     String   // PAIRED, DEPLOYED, DISSOLVED, WALLET_LINKED, ...
+  message  String
+  meta     String?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
